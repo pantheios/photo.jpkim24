@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { deleteMediaFiles } from "@/lib/media";
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitJsonResponse,
+  recordRateLimitHit,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
+
+const INGEST_AUTH_WINDOW_MS = 15 * 60 * 1000;
+const MAX_INGEST_AUTH_FAILURES = 20;
 
 // 맥 에이전트가 보낸 "현재 라이브러리에 살아있는 (아이 인물) UUID"와 사진첩을 대조해,
 // iCloud/사진 앱에서 삭제된 사진을 사진첩에서도 제거한다.
@@ -22,13 +31,22 @@ function chunk<T>(arr: T[], size: number): T[][] {
 }
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIp(req);
+  const authKey = `ingest-auth:ip:${ip}`;
+  const authCheck = checkRateLimit(authKey, MAX_INGEST_AUTH_FAILURES, INGEST_AUTH_WINDOW_MS);
+  if (!authCheck.allowed) {
+    return rateLimitJsonResponse(authCheck.retryAfterSec, "인증 실패 시도가 너무 많습니다.");
+  }
+
   const auth = req.headers.get("authorization") || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : null;
   if (!token) {
+    recordRateLimitHit(authKey, INGEST_AUTH_WINDOW_MS);
     return NextResponse.json({ error: "인증 토큰이 필요합니다." }, { status: 401 });
   }
   const ingestToken = await prisma.ingestToken.findUnique({ where: { token } });
   if (!ingestToken) {
+    recordRateLimitHit(authKey, INGEST_AUTH_WINDOW_MS);
     return NextResponse.json({ error: "유효하지 않은 토큰입니다." }, { status: 401 });
   }
 

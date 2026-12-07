@@ -48,7 +48,8 @@ export async function middleware(req: NextRequest) {
 
 export const config = {
   // 인증 API와 정적 자원은 미들웨어 제외
+  // (api/ingest(?:/|$) 로 경계를 명시해 /api/ingest-tokens 가 실수로 제외되지 않도록 함)
   matcher: [
-    "/((?!api/auth|api/ingest|device/|_next/static|_next/image|favicon.ico|manifest.webmanifest|icons|sw.js).*)",
+    "/((?!api/auth(?:/|$)|api/ingest(?:/|$)|device/|_next/static|_next/image|favicon.ico|manifest.webmanifest|icons|sw.js).*)",
   ],
 };

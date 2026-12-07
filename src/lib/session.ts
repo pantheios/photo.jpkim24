@@ -23,7 +23,7 @@ export async function signSession(payload: SessionPayload): Promise<string> {
 
 export async function verifySession(token: string): Promise<SessionPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, secret());
+    const { payload } = await jwtVerify(token, secret(), { algorithms: ["HS256"] });
     if (typeof payload.userId !== "string" || typeof payload.role !== "string") return null;
     return { userId: payload.userId, role: payload.role };
   } catch {

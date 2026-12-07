@@ -16,9 +16,10 @@ export async function ensureUploadDir(sub = ""): Promise<string> {
 
 // 상대경로를 업로드 루트 안으로 안전하게 결합 (디렉터리 탈출 방지). 벗어나면 null.
 export function resolveUpload(relPath: string): string | null {
+  if (!relPath || relPath.includes("\0")) return null;
   const root = uploadDir();
   const full = path.resolve(root, "." + path.sep + relPath);
-  if (full !== root && !full.startsWith(root + path.sep)) return null;
+  if (!full.startsWith(root + path.sep)) return null;
   return full;
 }
 

@@ -1,4 +1,3 @@
-import type { NextRequest } from "next/server";
 import { cookies } from "next/headers";
 import { customAlphabet } from "nanoid";
 import { prisma } from "./prisma";
@@ -16,10 +15,16 @@ export const genDeviceToken = customAlphabet(
   40,
 );
 
+const DEVICE_TOKEN_RE = /^[A-Za-z0-9]{20,128}$/;
+
+export function isValidDeviceToken(token: string): boolean {
+  return DEVICE_TOKEN_RE.test(token);
+}
+
 // 토큰이 유효하면 세션을 발급하고 기기 쿠키 수명을 연장한다. 실패 시 기기 쿠키 삭제.
 export async function loginWithDeviceToken(token: string): Promise<boolean> {
   const store = await cookies();
-  const device = token
+  const device = isValidDeviceToken(token)
     ? await prisma.deviceLogin.findUnique({
         where: { token },
         include: { user: { select: { id: true, role: true } } },
@@ -46,18 +51,67 @@ export async function loginWithDeviceToken(token: string): Promise<boolean> {
   return true;
 }
 
-// 오픈 리다이렉트 방지 — 같은 사이트 경로만 허용
+// 오픈 리다이렉트 방지 — 같은 사이트 상대경로만 허용
 export function safeNextPath(from: string | null): string {
-  if (!from || !from.startsWith("/") || from.startsWith("//") || from.startsWith("/\\")) return "/";
-  if (from === "/login" || from.startsWith("/login?") || from.startsWith("/signup")) return "/";
-  return from;
+  if (!from) return "/";
+  if (/[\u0000-\u001f\u007f\\]/.test(from)) return "/";
+  if (!from.startsWith("/") || from.startsWith("//")) return "/";
+  try {
+    const parsed = new URL(from, "http://local.invalid");
+    if (parsed.origin !== "http://local.invalid") return "/";
+    const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (
+      normalized === "/login" ||
+      normalized.startsWith("/login?") ||
+      normalized.startsWith("/signup")
+    ) {
+      return "/";
+    }
+    return normalized;
+  } catch {
+    return "/";
+  }
 }
 
-// Cloudflare 터널 뒤에서도 실제 접속 주소(https://photo…)로 링크를 만든다
-export function publicOrigin(req: NextRequest): string {
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+const VALID_HOST_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
+
+function sanitizeHost(raw: string | null): string | null {
+  if (!raw) return null;
+  const first = raw.split(",")[0]?.trim();
+  if (!first || first.length > 255 || !VALID_HOST_RE.test(first)) return null;
+  return first;
+}
+
+// Cloudflare 터널 뒤에서도 실제 접속 주소(https://photo…)로 링크를 만든다.
+// 외부 클라이언트가 X-Forwarded-Host를 위조하는 Host Header Injection을 막기 위해
+// PUBLIC_ORIGIN 환경변수 > 검증된 Host 헤더 > localhost일 때만 X-Forwarded-Host 순으로 신뢰한다.
+export function publicOrigin(req: {
+  headers: { get(name: string): string | null };
+  nextUrl: { origin: string; protocol: string };
+}): string {
+  const configured = process.env.PUBLIC_ORIGIN?.trim();
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      if (u.protocol === "https:" || u.protocol === "http:") {
+        return u.origin;
+      }
+    } catch {
+      // 잘못된 설정은 무시하고 요청 헤더로 폴백
+    }
+  }
+
+  const hostHeader = sanitizeHost(req.headers.get("host"));
+  const fwdHost = sanitizeHost(req.headers.get("x-forwarded-host"));
+  const host =
+    hostHeader && !LOCAL_HOST_RE.test(hostHeader) ? hostHeader : (fwdHost ?? hostHeader);
   if (!host) return req.nextUrl.origin;
-  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0] ?? req.nextUrl.protocol.replace(":", "");
+
+  const rawProto =
+    req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() ??
+    req.nextUrl.protocol.replace(":", "").toLowerCase();
+  const proto = rawProto === "https" || rawProto === "http" ? rawProto : "https";
   return `${proto}://${host}`;
 }
 

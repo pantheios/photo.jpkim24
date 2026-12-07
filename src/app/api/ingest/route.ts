@@ -2,9 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { processBuffer } from "@/lib/media";
 import { ROLES, INGEST_MAX_FILE_BYTES } from "@/lib/constants";
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitJsonResponse,
+  recordRateLimitHit,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
+
+const INGEST_AUTH_WINDOW_MS = 15 * 60 * 1000;
+const MAX_INGEST_AUTH_FAILURES = 20;
 
 // 맥 동기화 에이전트(osxphotos) 전용 업로드 엔드포인트.
 // 세션 쿠키 대신 Bearer 토큰으로 인증한다 (미들웨어에서 제외됨).
@@ -50,13 +59,22 @@ function normalizeMeta(raw: FormDataEntryValue | null): string | null {
 }
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIp(req);
+  const authKey = `ingest-auth:ip:${ip}`;
+  const authCheck = checkRateLimit(authKey, MAX_INGEST_AUTH_FAILURES, INGEST_AUTH_WINDOW_MS);
+  if (!authCheck.allowed) {
+    return rateLimitJsonResponse(authCheck.retryAfterSec, "인증 실패 시도가 너무 많습니다.");
+  }
+
   const auth = req.headers.get("authorization") || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : null;
   if (!token) {
+    recordRateLimitHit(authKey, INGEST_AUTH_WINDOW_MS);
     return NextResponse.json({ error: "인증 토큰이 필요합니다." }, { status: 401 });
   }
   const ingestToken = await prisma.ingestToken.findUnique({ where: { token } });
   if (!ingestToken) {
+    recordRateLimitHit(authKey, INGEST_AUTH_WINDOW_MS);
     return NextResponse.json({ error: "유효하지 않은 토큰입니다." }, { status: 401 });
   }
 

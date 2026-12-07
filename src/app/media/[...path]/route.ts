@@ -1,30 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs";
-import { stat } from "node:fs/promises";
-import { resolveUpload } from "@/lib/storage";
+import path from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { getSessionPayload } from "@/lib/auth";
+import { resolveUpload, uploadDir } from "@/lib/storage";
 import { contentTypeForPath } from "@/lib/mime";
 
 export const runtime = "nodejs";
 
-// 인증은 미들웨어에서 강제됨(/media 는 로그인 필요). 여기서는 파일만 안전하게 서빙.
+// 미들웨어 외에 라우트 핸들러에서도 세션 인증을 이중 검증(Defense-in-Depth)한다.
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ path: string[] }> },
 ) {
+  const session = await getSessionPayload();
+  if (!session) {
+    return new NextResponse("Unauthorized", { status: 401 });
+  }
+
   const { path: parts } = await params;
-  const rel = parts.map(decodeURIComponent).join("/");
+  let rel: string;
+  try {
+    rel = parts.map(decodeURIComponent).join("/");
+  } catch {
+    return new NextResponse("Bad request", { status: 400 });
+  }
+
   const full = resolveUpload(rel);
   if (!full) return new NextResponse("Bad request", { status: 400 });
 
   let info;
+  let realFull: string;
   try {
-    info = await stat(full);
+    const [rootReal, targetReal] = await Promise.all([realpath(uploadDir()), realpath(full)]);
+    if (!targetReal.startsWith(rootReal + path.sep)) {
+      return new NextResponse("Bad request", { status: 400 });
+    }
+    realFull = targetReal;
+    info = await stat(realFull);
     if (!info.isFile()) throw new Error("not a file");
   } catch {
     return new NextResponse("Not found", { status: 404 });
   }
 
-  const type = contentTypeForPath(full);
+  const type = contentTypeForPath(realFull);
   const range = req.headers.get("range");
 
   // 동영상 탐색(seek)을 위한 Range 요청 지원
@@ -39,7 +58,7 @@ export async function GET(
           headers: { "Content-Range": `bytes */${info.size}` },
         });
       }
-      const stream = fs.createReadStream(full, { start, end });
+      const stream = fs.createReadStream(realFull, { start, end });
       return new NextResponse(stream as unknown as ReadableStream, {
         status: 206,
         headers: {
@@ -53,7 +72,7 @@ export async function GET(
     }
   }
 
-  const stream = fs.createReadStream(full);
+  const stream = fs.createReadStream(realFull);
   return new NextResponse(stream as unknown as ReadableStream, {
     headers: {
       "Content-Type": type,

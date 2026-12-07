@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import exifr from "exifr";
 import { nanoid } from "nanoid";
-import { ensureUploadDir, dateShard, uploadDir } from "./storage";
+import { ensureUploadDir, dateShard, resolveUpload, uploadDir } from "./storage";
 import { extFromType } from "./mime";
 import { MEDIA } from "./constants";
 
@@ -41,6 +41,17 @@ export type ProcessedMedia = {
   takenAt: Date | null;
 };
 
+const SAFE_IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "tiff"]);
+const SAFE_VIDEO_EXTS = new Set(["mp4", "mov", "m4v", "webm"]);
+
+function sanitizeMediaExt(raw: string, isVideo: boolean): string {
+  const ext = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (isVideo) {
+    return SAFE_VIDEO_EXTS.has(ext) ? ext : "mp4";
+  }
+  return SAFE_IMAGE_EXTS.has(ext) ? ext : "jpg";
+}
+
 // 미디어 버퍼 1개를 저장하고, 이미지면 썸네일·EXIF 촬영일까지 처리한다.
 // 직접 업로드와 iCloud 동기화가 공유하는 핵심 파이프라인.
 export async function processBuffer(
@@ -51,9 +62,10 @@ export async function processBuffer(
   const shard = dateShard(new Date());
   await ensureUploadDir(shard);
   const id = nanoid(16);
+  const safeExt = sanitizeMediaExt(opts.ext, opts.isVideo);
 
   if (opts.isVideo) {
-    const rel = `${shard}/${id}.${opts.ext || "mp4"}`;
+    const rel = `${shard}/${id}.${safeExt}`;
     await fs.writeFile(path.join(root, rel), buf);
     return { type: MEDIA.VIDEO, path: rel, thumbPath: null, width: null, height: null, takenAt: null };
   }
@@ -70,7 +82,7 @@ export async function processBuffer(
 
   const fullRel = `${shard}/${id}.jpg`;
   const thumbRel = `${shard}/${id}_thumb.webp`;
-  const isHeic = opts.ext === "heic" || opts.ext === "heif";
+  const isHeic = safeExt === "heic" || safeExt === "heif";
 
   // 원본 EXIF 방향을 적용(rotate)하고 표시용 JPEG로 정규화 (HEIC 등도 브라우저 호환)
   async function renderFrom(src: Buffer) {
@@ -110,7 +122,7 @@ export async function processBuffer(
     } else {
       console.error("[media] sharp 처리 실패, 원본 저장:", err);
     }
-    const rel = `${shard}/${id}.${opts.ext || "jpg"}`;
+    const rel = `${shard}/${id}.${safeExt}`;
     await fs.writeFile(path.join(root, rel), buf);
     return { type: MEDIA.IMAGE, path: rel, thumbPath: null, width: null, height: null, takenAt };
   }
@@ -128,8 +140,10 @@ export async function processUpload(file: File): Promise<ProcessedMedia> {
 export async function deleteMediaFiles(paths: (string | null | undefined)[]): Promise<void> {
   await Promise.all(
     paths.filter(Boolean).map(async (rel) => {
+      const full = resolveUpload(rel as string);
+      if (!full) return;
       try {
-        await fs.unlink(path.join(uploadDir(), rel as string));
+        await fs.unlink(full);
       } catch {
         // 이미 없음 — 무시
       }

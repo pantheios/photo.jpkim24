@@ -25,4 +25,5 @@ source "$ENV_FILE"
 set +a
 
 cd "$APP_DIR"
-exec /opt/homebrew/bin/node node_modules/.bin/next start
+# cloudflared(http://localhost:3000)만 접근하도록 로컬 루프백(127.0.0.1)에만 바인딩
+exec /opt/homebrew/bin/node node_modules/.bin/next start -H "${BIND_HOST:-127.0.0.1}" -p "${PORT:-3000}"
